@@ -1,3 +1,15 @@
 from django.contrib import admin
+from .models import Course, Lesson
 
-# Register your models here.
+
+@admin.register(Course)
+class CourseAdmin(admin.ModelAdmin):
+    list_display = ('id', 'title')
+    search_fields = ('title',)
+
+
+@admin.register(Lesson)
+class LessonAdmin(admin.ModelAdmin):
+    list_display = ('id', 'title', 'course', 'video_url')
+    search_fields = ('title', 'course__title')
+    list_filter = ('course',)
