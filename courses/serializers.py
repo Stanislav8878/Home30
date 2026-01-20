@@ -9,9 +9,22 @@ class LessonSerializer(serializers.ModelSerializer):
 
 
 class CourseSerializer(serializers.ModelSerializer):
-    # хотим видеть список уроков внутри курса (опционально)
+    # список уроков внутри курса (Задание 3)
     lessons = LessonSerializer(many=True, read_only=True)
+
+    # количество уроков (Задание 1)
+    lessons_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Course
-        fields = ('id', 'title', 'preview', 'description', 'lessons')
+        fields = (
+            'id',
+            'title',
+            'preview',
+            'description',
+            'lessons_count',
+            'lessons',
+        )
+
+    def get_lessons_count(self, obj):
+        return obj.lessons.count()

@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from .models import User
+from .models import User, Payment
 
 
 @admin.register(User)
@@ -27,3 +27,19 @@ class UserAdmin(BaseUserAdmin):
     )
 
     filter_horizontal = ('groups', 'user_permissions',)
+
+
+@admin.register(Payment)
+class PaymentAdmin(admin.ModelAdmin):
+    list_display = (
+        'id',
+        'user',
+        'payment_date',
+        'course',
+        'lesson',
+        'amount',
+        'payment_method',
+    )
+    list_filter = ('payment_method', 'payment_date', 'course', 'lesson')
+    search_fields = ('user__email',)
+    ordering = ('-payment_date',)
