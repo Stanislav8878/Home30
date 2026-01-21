@@ -3,6 +3,20 @@ from rest_framework import serializers
 from .models import User, Payment
 
 
+class PaymentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Payment
+        fields = (
+            'id',
+            'user',
+            'payment_date',
+            'course',
+            'lesson',
+            'amount',
+            'payment_method',
+        )
+
+
 class UserSerializer(serializers.ModelSerializer):
     payments = serializers.SerializerMethodField()
 
@@ -20,21 +34,41 @@ class UserSerializer(serializers.ModelSerializer):
         )
 
     def get_payments(self, obj):
+        """
+        История платежей видна только владельцу профиля.
+        Для чужих профилей возвращаем пустой список.
+        """
+        request = self.context.get('request')
+        if not request or request.user != obj:
+            return []
         return PaymentSerializer(
             obj.payments.all().order_by('-payment_date'),
             many=True
         ).data
 
 
-class PaymentSerializer(serializers.ModelSerializer):
+class UserRegisterSerializer(serializers.ModelSerializer):
+    """
+    Сериализатор для регистрации пользователя.
+    """
+    password = serializers.CharField(write_only=True, min_length=8)
+
     class Meta:
-        model = Payment
+        model = User
         fields = (
             'id',
-            'user',
-            'payment_date',
-            'course',
-            'lesson',
-            'amount',
-            'payment_method',
+            'email',
+            'password',
+            'phone',
+            'city',
+            'avatar',
         )
+
+    def create(self, validated_data):
+        password = validated_data.pop('password')
+        # Используем кастомный менеджер create_user
+        user = User.objects.create_user(
+            password=password,
+            **validated_data,
+        )
+        return user
