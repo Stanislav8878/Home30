@@ -14,7 +14,23 @@ class PaymentSerializer(serializers.ModelSerializer):
             'lesson',
             'amount',
             'payment_method',
+            'payment_url',
+            'status',
+            'stripe_product_id',
+            'stripe_price_id',
+            'stripe_session_id',
         )
+        read_only_fields = (
+            'id',
+            'user',
+            'payment_date',
+            'payment_url',
+            'status',
+            'stripe_product_id',
+            'stripe_price_id',
+            'stripe_session_id',
+        )
+
 
 
 class UserSerializer(serializers.ModelSerializer):

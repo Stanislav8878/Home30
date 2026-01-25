@@ -1,10 +1,11 @@
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+
 from rest_framework import viewsets, generics, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.exceptions import PermissionDenied
-from django.shortcuts import get_object_or_404
-from django.db.models import Q
 
 from .models import Course, Lesson, Subscription
 from .serializers import CourseSerializer, LessonSerializer
@@ -16,164 +17,182 @@ class CourseViewSet(viewsets.ModelViewSet):
     """
     CRUD для курсов.
 
-    Правила доступа (см. tests.py):
-
-    * Владелец курса:
-        - может создавать курсы;
-        - видит только свои курсы в списке;
-        - может смотреть, обновлять и удалять свои курсы.
-    * Модератор (группа "moderators"):
-        - видит все курсы;
-        - может смотреть и обновлять любые курсы;
-        - не может создавать и удалять курсы (403).
-    * Обычный пользователь:
-        - может создавать курсы (будет их владельцем);
-        - видит только свои курсы в списке;
-        - НЕ видит чужие курсы, если на них нет подписок;
-        - НО в задаче по подпискам другой пользователь
-          должен иметь возможность посмотреть детали курса,
-          если на этот курс есть хотя бы одна подписка
-          (см. SubscriptionTestCase.test_course_detail_contains_is_subscribed_flag).
+    - Любой авторизованный пользователь может создавать свои курсы.
+    - Редактировать / удалять курс может только владелец или модератор.
+    - Обычный пользователь видит:
+        * свои курсы (owner = user)
+        * курсы, на которые он подписан (через Subscription)
+    - Модератор видит все курсы.
     """
 
+    queryset = Course.objects.all()
     serializer_class = CourseSerializer
-    permission_classes = [IsAuthenticated]
     pagination_class = CoursePagination
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        user = self.request.user
-        qs = Course.objects.all().order_by("id")
+        """
+        Модераторы видят все курсы.
+        Обычные пользователи — только свои и те, на которые подписаны.
 
-        # Модератор видит все курсы
-        if IsModer().has_permission(self.request, self):
+        ВАЖНО:
+        - при генерации схемы drf-yasg подставляет "фейковый" view
+          с атрибутом swagger_fake_view = True и без нормального request.user.
+        - для анонимного пользователя тоже ничего не возвращаем.
+        """
+        qs = super().get_queryset()
+
+        # для drf-yasg (генерация схемы)
+        if getattr(self, 'swagger_fake_view', False):
+            return qs.none()
+
+        user = self.request.user
+
+        # защита от AnonymousUser
+        if not user or not user.is_authenticated:
+            return qs.none()
+
+        # модератор видит всё
+        if user.groups.filter(name='moderators').exists():
             return qs
 
-        # Для детального просмотра даём доступ к курсу,
-        # если пользователь владелец ИЛИ на курсе есть подписки.
-        # Это нужно для теста SubscriptionTestCase, где
-        # другой пользователь должен получить 200 и is_subscribed=False.
-        if getattr(self, "action", None) == "retrieve":
-            return qs.filter(
-                Q(owner=user) | Q(subscriptions__isnull=False)
-            ).distinct()
-
-        # Для остальных действий (list, update, delete) для обычного пользователя
-        # возвращаем только его собственные курсы.
-        return qs.filter(owner=user)
-
-    def create(self, request, *args, **kwargs):
-        # Модератор не может создавать курсы
-        if IsModer().has_permission(request, self):
-            raise PermissionDenied("Модераторам запрещено создавать курсы")
-        return super().create(request, *args, **kwargs)
+        # обычный пользователь
+        return qs.filter(
+            Q(owner=user) | Q(subscriptions__user=user)
+        ).distinct()
 
     def perform_create(self, serializer):
-        # Владелец курса — текущий пользователь
+        # при создании курса автоматом проставляем владельца
         serializer.save(owner=self.request.user)
 
-    def destroy(self, request, *args, **kwargs):
-        # Модератор не может удалять курсы
-        if IsModer().has_permission(request, self):
-            raise PermissionDenied("Модераторам запрещено удалять курсы")
-        return super().destroy(request, *args, **kwargs)
+    def perform_update(self, serializer):
+        course = self.get_object()
+        user = self.request.user
+
+        if not (
+            user.groups.filter(name='moderators').exists()
+            or course.owner == user
+        ):
+            raise PermissionDenied(
+                'Редактировать курс может только владелец или модератор.'
+            )
+
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        user = self.request.user
+
+        if not (
+            user.groups.filter(name='moderators').exists()
+            or instance.owner == user
+        ):
+            raise PermissionDenied(
+                'Удалить курс может только владелец или модератор.'
+            )
+
+        instance.delete()
 
 
 class LessonListCreateAPIView(generics.ListCreateAPIView):
-    """Список и создание уроков."""
+    """
+    Список и создание уроков.
 
+    - Модераторы видят все уроки.
+    - Обычные пользователи видят только свои (owner = user).
+    """
+
+    queryset = Lesson.objects.all()
     serializer_class = LessonSerializer
-    permission_classes = [IsAuthenticated]
     pagination_class = LessonPagination
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        user = self.request.user
-        qs = Lesson.objects.all().order_by("id")
+        qs = super().get_queryset()
 
-        # Модератор видит все уроки
-        if IsModer().has_permission(self.request, self):
+        if getattr(self, 'swagger_fake_view', False):
+            return qs.none()
+
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return qs.none()
+
+        if user.groups.filter(name='moderators').exists():
             return qs
 
-        # Обычный пользователь видит только свои уроки
         return qs.filter(owner=user)
 
     def perform_create(self, serializer):
-        # Владелец урока — текущий пользователь
         serializer.save(owner=self.request.user)
 
 
 class LessonRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
     """
-    Просмотр/обновление/удаление одного урока.
+    Детальный просмотр, обновление и удаление урока.
 
-    Правила доступа (см. LessonCRUDTestCase):
-
-    * Владелец:
-        - может читать, обновлять и удалять урок.
-    * Модератор:
-        - может читать и обновлять любой урок;
-        - не может удалять урок (403).
-    * Другой пользователь:
-        - получает 403 при попытке обновления или удаления
-          чужого урока (не 404!).
+    - Модератор может всё.
+    - Обычный пользователь может работать только со своими уроками.
     """
 
-    queryset = Lesson.objects.all().order_by("id")
+    queryset = Lesson.objects.all()
     serializer_class = LessonSerializer
     permission_classes = [IsAuthenticated]
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+
+        if getattr(self, 'swagger_fake_view', False):
+            return qs.none()
+
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return qs.none()
+
+        if user.groups.filter(name='moderators').exists():
+            return qs
+
+        return qs.filter(owner=user)
+
     def perform_update(self, serializer):
-        lesson = serializer.instance
+        lesson = self.get_object()
         user = self.request.user
 
-        # Модератор может редактировать любой урок
-        if IsModer().has_permission(self.request, self):
-            serializer.save()
-            return
-
-        # Остальные пользователи могут обновлять только свои уроки
-        if lesson.owner != user:
-            raise PermissionDenied("Нельзя изменять чужой урок")
+        if not (
+            user.groups.filter(name='moderators').exists()
+            or lesson.owner == user
+        ):
+            raise PermissionDenied(
+                'Редактировать урок может только владелец или модератор.'
+            )
 
         serializer.save()
 
-    def destroy(self, request, *args, **kwargs):
-        lesson = self.get_object()
-        user = request.user
+    def perform_destroy(self, instance):
+        user = self.request.user
 
-        # Модератору удаление запрещено
-        if IsModer().has_permission(request, self):
-            raise PermissionDenied("Модераторам запрещено удалять уроки")
+        if not (
+            user.groups.filter(name='moderators').exists()
+            or instance.owner == user
+        ):
+            raise PermissionDenied(
+                'Удалить урок может только владелец или модератор.'
+            )
 
-        # Обычный пользователь может удалять только свои уроки
-        if lesson.owner != user:
-            raise PermissionDenied("Нельзя удалять чужой урок")
-
-        return super().destroy(request, *args, **kwargs)
+        instance.delete()
 
 
 class SubscriptionToggleAPIView(APIView):
-    """Включение/выключение подписки на курс для текущего пользователя."""
+    """
+    Переключение подписки на курс:
+    - если подписки не было — создаём;
+    - если была — удаляем.
+
+    Ожидает в теле запроса:
+    {
+        "course_id": <ID курса>
+    }
+    """
 
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        user = request.user
-        course_id = request.data.get("course_id")
-
-        if not course_id:
-            return Response(
-                {"detail": "Не передан course_id"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        course = get_object_or_404(Course, pk=course_id)
-        subs_qs = Subscription.objects.filter(user=user, course=course)
-
-        if subs_qs.exists():
-            subs_qs.delete()
-            message = "подписка удалена"
-        else:
-            Subscription.objects.create(user=user, course=course)
-            message = "подписка добавлена"
-
-        return Response({"message": message}, status=status.HTTP_200_OK)
+        user = request.us
