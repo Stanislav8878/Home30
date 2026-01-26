@@ -1,3 +1,6 @@
+from datetime import timedelta
+from django.utils import timezone
+from .tasks import send_course_update_email
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 
@@ -11,6 +14,7 @@ from .models import Course, Lesson, Subscription
 from .serializers import CourseSerializer, LessonSerializer
 from .paginators import CoursePagination, LessonPagination
 from users.permissions import IsModer, IsOwner
+
 
 
 class CourseViewSet(viewsets.ModelViewSet):
@@ -61,10 +65,6 @@ class CourseViewSet(viewsets.ModelViewSet):
             Q(owner=user) | Q(subscriptions__user=user)
         ).distinct()
 
-    def perform_create(self, serializer):
-        # при создании курса автоматом проставляем владельца
-        serializer.save(owner=self.request.user)
-
     def perform_update(self, serializer):
         course = self.get_object()
         user = self.request.user
@@ -77,7 +77,10 @@ class CourseViewSet(viewsets.ModelViewSet):
                 'Редактировать курс может только владелец или модератор.'
             )
 
-        serializer.save()
+        updated_course = serializer.save()
+
+        # Асинхронная рассылка писем подписчикам:
+        send_course_update_email.delay(updated_course.id)
 
     def perform_destroy(self, instance):
         user = self.request.user
@@ -155,16 +158,36 @@ class LessonRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
     def perform_update(self, serializer):
         lesson = self.get_object()
         user = self.request.user
+        course = lesson.course
 
         if not (
-            user.groups.filter(name='moderators').exists()
-            or lesson.owner == user
+                user.groups.filter(name='moderators').exists()
+                or lesson.owner == user
         ):
             raise PermissionDenied(
                 'Редактировать урок может только владелец или модератор.'
             )
 
-        serializer.save()
+        # Время последнего обновления курса до изменений
+        last_course_update = course.updated_at
+
+        updated_lesson = serializer.save()
+
+        now = timezone.now()
+        should_notify = False
+
+        # Если курс никогда не обновлялся или прошло >= 4 часов
+        if not last_course_update or now - last_course_update >= timedelta(hours=4):
+            should_notify = True
+
+        # Обновляем время последнего обновления курса,
+        # чтобы считать обновления уроков как обновление курса
+        course.updated_at = now
+        course.save(update_fields=['updated_at'])
+
+        if should_notify:
+            # Асинхронно отправляем уведомление подписчикам курса
+            send_course_update_email.delay(course.id)
 
     def perform_destroy(self, instance):
         user = self.request.user
